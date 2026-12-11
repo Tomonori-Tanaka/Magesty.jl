@@ -254,6 +254,20 @@ _mask_version(xml::AbstractString) =
     # (different SIMD lane widths on x86 vs arm64) still accumulates
     # below ~1e-8, so the fresh-build check uses `≈` at that tolerance
     # instead of byte equality.
+    #
+    # The baselines are change detectors, not evidence of correctness.
+    # `fept_basis.xml` / `fege_basis.xml` are `Magesty.save(SCEBasis(toml))`
+    # of the fixtures below, captured with `--check-bounds=yes` when the
+    # key-group order was made independent of the Julia version (Julia
+    # 1.13.5; relative to the previous baseline `fept_basis.xml` is an exact
+    # reorder and `fege_basis.xml` a reorder plus coefficient drift up to
+    # 2e-10 from the newer LAPACK); recapture the same way after a
+    # deliberate change to the basis. `fept_model.xml`
+    # was written by an older version (a `Ridge(lambda = 1e-4)`,
+    # `torque_weight = 0.5` fit on the fept EMBSET) in the key-group order of
+    # that time and is deliberately not recaptured: `load` keeps the order
+    # stored in the file, so its load -> re-save byte equality also guards
+    # that files written before the reorder still load unchanged.
     @testset "regression vs committed baseline" begin
         @testset "load -> re-save (byte equality)" begin
             for (name, T) in (

@@ -161,6 +161,21 @@ pipeline. The result is wrapped in `SCEBasis`, which can be persisted with
     ``J_\nu``; the design-matrix construction, the fitted vector, and the
     on-disk format must stay synchronized.
 
+    The key-group order is fixed by the input alone: key groups are numbered
+    by body count (one-body terms first), then by cluster orbit in ascending
+    orbit index (orbits are numbered by their lex-smallest cluster), then by
+    first appearance of each classification key ``(L_f, \sum l, \text{sorted } l)``
+    in the order the coupled bases of that orbit are generated. The SALCs of
+    one key follow the order of the canonical eigenbasis of its projection
+    matrix. The key-group order, the number of SALCs per key and the space
+    each key spans do not depend on the Julia version. The basis inside one
+    key is computed from LAPACK eigenvectors and can differ between
+    BLAS/LAPACK builds for large degenerate eigenspaces (seen for three-body
+    terms), so carry coefficients between machines or Julia versions through
+    a saved file rather than a raw `jphi` vector. `Magesty.load` keeps the
+    order and the SALCs stored in the file, so a saved basis or model always
+    reloads with the meaning of its `jphi` intact.
+
 With the symmetry-adapted basis in hand, the remaining step is to turn it
 into a numerical design matrix and fit the coefficients:
 [Design matrix and fitting](design_matrix_and_fitting.md).

@@ -29,6 +29,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The SALC key-group order no longer depends on the Julia version.** Key
+  groups were labelled in the iteration order of a `Dict` of cluster orbits,
+  i.e. in hash order, and Julia 1.13 changed integer hashing, so the same input
+  built a basis with its key groups (design-matrix columns, `jphi` entries,
+  `<SALC>` order in the XML) in a different order on Julia 1.12 and 1.13. The
+  orbits are now visited in ascending orbit index, and the
+  `<AngularMomentumCouplings>` block of a saved basis is written in sorted
+  order instead of `Set` order. Only the order changes: the key groups
+  themselves, their SALCs and the spanned model are the same, and the design
+  matrix is a column permutation of the previous one. **A basis built by this
+  version can be ordered differently from the same basis built by an earlier
+  version, on any Julia version** (systems with at most one cluster orbit per
+  body keep their key-group order; their saved XML can still differ in the
+  order of the `<AngularMomentumCouplings>` block). Not covered by this fix:
+  the basis chosen inside one key group comes from LAPACK eigenvectors and
+  can still differ between BLAS/LAPACK builds (Julia 1.12 vs 1.13) for large
+  degenerate eigenspaces, as seen in a three-body FeGe build; the two-body
+  test fixtures agree to 2e-10 or exactly. Pairing a saved model with a dataset built from a
+  fresh basis is caught by the basis fingerprint check, but a raw `jphi`
+  vector fitted on an old basis must not be passed to `SCEModel` together
+  with a freshly built one. Saved files are unaffected: `Magesty.load` keeps
+  the order stored in the file, so models and bases saved by earlier
+  versions load and evaluate to the same energies.
+- **The test suite installs on Julia 1.13.** The test-only JET bound is
+  widened to `0.11, 0.12, 0.13` (JET 0.11 does not install on Julia 1.13), and
+  CI runs Julia 1.13 explicitly.
 - **The symmetry tolerance now reaches spglib.** `Symmetry` built its
   `Spglib.Cell` and called `get_dataset` without passing the tolerance, so the
   search always ran at the spglib default `symprec = 1e-5` regardless of
