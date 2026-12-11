@@ -393,7 +393,7 @@ function SALCBasis(
 
     # Collect angular momentum coupling results from cache
     angular_momentum_couplings = Vector{CoupledBases.AngularMomentumCouplingResult}()
-    # Collect unique ls combinations from coupled_basislist (preserve original order)
+    # Collect unique ls combinations from coupled_basislist
     ls_combinations_set = Set{Vector{Int}}()
     for cb in result_basislist
         push!(ls_combinations_set, cb.ls)
@@ -405,7 +405,10 @@ function SALCBasis(
     # `isotropy=true`, the cached `bases_by_L` only contains `Lf == 0`, so
     # the resulting `angular_momentum_couplings` is naturally restricted to
     # the isotropic (scalar) sector.
-    for ls_vec in ls_combinations_set
+    # Visit the combinations in sorted order: the result is serialized to the
+    # XML `<AngularMomentumCouplings>` block, and `Set` iteration order is
+    # hash order, which differs between Julia versions.
+    for ls_vec in sort!(collect(ls_combinations_set))
         results = CoupledBases.cached_coupling_results(coupling_cache, ls_vec, isotropy)
         results === nothing && continue
         bases_by_L, paths_by_L = results
@@ -466,6 +469,19 @@ Construct coupled basis functions and classify them simultaneously using orbit i
 Basis functions are generated orbit-by-orbit and classified on-the-fly, which is
 memory-efficient and keeps the resulting basis organized by symmetry label.
 
+Labels are assigned in order of first appearance of their classification key, and
+the visiting order is fixed: one-body terms (primitive atoms in order, then
+ascending `l`) come first, then each `body = 2:nbody` with its cluster orbits in
+ascending orbit index (orbits are numbered by their lex-smallest cluster, see
+`Clusters._cluster_orbits`), and within an orbit the coupled bases in their
+generation order. `SALCBasis` emits the SALCs label by label, and within a label in
+the order of the canonical eigenbasis of its projection matrix. The key-group
+order, the number of SALCs per key and the space each key spans therefore depend
+only on the input, not on the iteration order of any hash-based container or on
+the Julia version. The basis chosen inside one key is computed from LAPACK
+eigenvectors and can differ between BLAS/LAPACK builds for large degenerate
+eigenspaces.
+
 # Arguments
 - `structure::Structure`: Structure information containing atomic positions and species
 - `symmetry::Symmetry`: Symmetry information for the crystal structure
@@ -477,7 +493,9 @@ memory-efficient and keeps the resulting basis organized by symmetry label.
 
 # Returns
 - `Dict{Int, SortedCounter{CoupledBases.CoupledBasis}}`: Dictionary keyed by classification labels
-  (based on `(nbody, Lf, sum(ls), Tuple(sort(ls)...))`), containing classified basis functions
+  (based on `(nbody, Lf, sum(ls), Tuple(sort(ls)...))` for one-body terms and
+  `(body, orbit_index, Lf, sum(ls), Tuple(sort(ls)...))` for multi-body terms),
+  containing classified basis functions
 """
 function _construct_and_classify_coupled_basislist(
     structure::Structure,
@@ -536,7 +554,13 @@ function _construct_and_classify_coupled_basislist(
     for body = 2:nbody
         # Use cluster_orbits_dict to process clusters grouped by symmetry orbits
         if haskey(cluster_orbits_dict, body)
-            for (orbit_index, orbit_clusters) in cluster_orbits_dict[body]
+            # Visit orbits in ascending orbit index. Labels are assigned in
+            # first-encounter order, so iterating the `Dict` directly would
+            # tie the key-group order to its hash order, which differs
+            # between Julia versions.
+            orbits_of_body = cluster_orbits_dict[body]
+            for orbit_index in sort!(collect(keys(orbits_of_body)))
+                orbit_clusters = orbits_of_body[orbit_index]
                 # Process all clusters in this orbit
                 # Clusters in the same orbit have the same projection matrix structure
                 # Collect all basis functions from this orbit first
