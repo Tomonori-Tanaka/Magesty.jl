@@ -179,58 +179,178 @@ function _canonicalize_sign!(
     return v
 end
 
+# Acceptance threshold of the axis-ordered selection in
+# `_canonicalize_eigenspace`. A residual norm there is either of order one (the
+# axis adds a new direction) or at the round-off level of the input eigenvectors
+# (the axis adds nothing). Measured on unrounded LAPACK eigenvectors over the
+# test and benchmark systems and three-body / high-l variants of them (B20 FeGe,
+# L1_0 FePt, bcc Fe and FeGe up to l = 4, chain, dimer, square lattice; ~2500 key
+# groups, ~53000 SALCs, key dimensions up to 1944), accepted residuals are
+# >= 0.06 and rejected ones <= 7e-16, so 1e-6 sits almost five decades below the
+# smallest genuine pivot and nine above the noise.
+const CANONICAL_PIVOT_TOL = 1e-6
+
+# Guard band around `CANONICAL_PIVOT_TOL`: a residual inside this open interval is
+# neither clearly noise nor clearly a new direction, so the decision could depend
+# on round-off and the construction stops with an error instead. The band spans
+# three decades on each side of the threshold. Its lower edge is still more than
+# six decades above the measured noise (<= 7e-16) and two above the residuals
+# (<= 1.2e-11) that 1e-12 perturbations of the eigenvectors produce; its upper
+# edge is more than a decade below the smallest measured genuine residual
+# (0.06). Rounding the eigenvectors to 10 digits before the selection (the
+# pre-fix behavior) produces noise residuals from ~1e-8 up to 2e-6 (measured),
+# inside the band.
+const CANONICAL_GRAY_ZONE = (1e-9, 1e-3)
+
+# Bound on the round-off allowed in the self-checks of
+# `_canonicalize_eigenspace`: orthonormality of the input and of the output, and
+# containment of the output in the input space. All are ~1e-15 in practice. A
+# noise residual of norm nu that was accepted and normalized amplifies round-off
+# eps to ~eps/nu outside the space, so the checks fire for nu below ~1e-6, i.e.
+# for everything `CANONICAL_PIVOT_TOL` is meant to reject.
+const CANONICAL_CHECK_TOL = 1e-10
+
 """
-    _canonicalize_eigenspace(V::AbstractMatrix{<:Real}; tol::Real = 1e-8) -> Matrix{Float64}
+    _canonicalize_eigenspace(V::AbstractMatrix{<:Real}; tol::Real = CANONICAL_PIVOT_TOL)
+        -> Matrix{Float64}
 
 Given `V` whose `d` columns are an orthonormal basis of a subspace
-`S ⊂ ℝⁿ`, return a deterministic orthonormal basis `W` of the same
-subspace. The construction projects standard axis vectors `eⱼ` for
-`j = 1, 2, ..., n` (fixed order) onto `S` via the basis-invariant
-projector `P := V Vᵀ`, then keeps each successive projection that is
-linearly independent of the previously accepted ones (modified
-Gram-Schmidt with axis-order pivoting).
+`S ⊂ ℝⁿ`, return a deterministic orthonormal basis `W` of the same subspace.
 
-Any orthonormal `V` spanning the same `S` produces the same `W` (up
-to round-off below `tol`), so the result is LAPACK-implementation
-independent and lifts the gauge ambiguity within degenerate
-eigenspaces of the SALC projection matrix.
+The standard axis vectors `eⱼ` are visited in the fixed order
+`j = 1, 2, ..., n` and projected onto `S` with the basis-invariant projector
+`P := V Vᵀ`. The component of `P eⱼ` orthogonal to the columns accepted so far
+(Gram-Schmidt applied twice, so the columns stay orthogonal to round-off)
+becomes the next column of `W` if its norm exceeds `tol`; the selection stops
+after `d` columns. Column `k` is therefore the normalized
+component of `P e_{jₖ}` orthogonal to the earlier columns, and its `jₖ`-th entry
+is positive. This is the Q factor, with positive diagonal of R, of the QR
+factorization of the first `d` linearly independent columns of `P`.
+
+The result depends only on `S`, not on the basis `V` that presents it, provided
+the single decision `norm > tol` cannot be flipped by round-off. Since `P` is an
+orthogonal projector and `‖eⱼ‖ = 1`, every residual norm lies in `[0, 1]`: an
+axis that adds a new direction leaves a residual of order one, an axis whose
+projection is already spanned leaves one at the round-off level of `V`. `tol`
+sits between the two (see `CANONICAL_PIVOT_TOL` for the measured gap), and a
+residual inside `CANONICAL_GRAY_ZONE` is an error, so a decision is never taken
+close to the threshold. Pass the unrounded eigenvectors: rounding or truncating
+`V` first raises the noise floor to the size of the rounding.
+
+Self-checks, each within `CANONICAL_CHECK_TOL`: `V` and `W` have orthonormal
+columns, and `W` lies in the span of `V` (`max|V Vᵀ W - W|`). With `d` columns
+this makes the two spans equal. Finding fewer than `d` columns, a residual in
+the gray zone, or a failed check is an error.
 """
 function _canonicalize_eigenspace(
     V::AbstractMatrix{<:Real};
-    tol::Real = 1e-8,
+    tol::Real = CANONICAL_PIVOT_TOL,
 )::Matrix{Float64}
     n, d = size(V)
-    P = V * V'                                # projector onto span(V); basis-invariant
     W = Matrix{Float64}(undef, n, d)
+    d == 0 && return W
+    Vm = Matrix{Float64}(V)       # contiguous copy: BLAS paths for the products
+    Vt = Matrix{Float64}(Vm')
+    gram_error = maximum(abs, Vt * Vm - I)
+    gram_error ≤ CANONICAL_CHECK_TOL || error(
+        "Canonical eigenspace extraction needs orthonormal input: " *
+        "max|VᵀV - I| = $gram_error (bound $CANONICAL_CHECK_TOL).",
+    )
+    gray_lo, gray_hi = CANONICAL_GRAY_ZONE
+    P = Vm * Vt                   # projector onto span(V); basis-invariant
+    u = Vector{Float64}(undef, n)
+    c = Vector{Float64}(undef, d)
     k = 0
     for j = 1:n
-        u = P[:, j]
-        for i = 1:k
-            u .-= dot(view(W, :, i), u) .* view(W, :, i)
+        k == d && break
+        u .= view(P, :, j)
+        if k > 0
+            Wk = view(W, :, 1:k)
+            ck = view(c, 1:k)
+            # First pass: since the accepted columns lie in S and P is a
+            # symmetric projector, Wkᵀ P eⱼ = Wkᵀ eⱼ, i.e. row j of Wk.
+            ck .= view(W, j, 1:k)
+            mul!(u, Wk, ck, -1.0, 1.0)
+            # Second pass ("twice is enough") removes the round-off left over.
+            mul!(ck, Wk', u)
+            mul!(u, Wk, ck, -1.0, 1.0)
         end
         nu = norm(u)
+        gray_lo < nu < gray_hi && error(
+            "Canonical eigenspace extraction: residual $nu of axis $j lies in the " *
+            "gray zone $CANONICAL_GRAY_ZONE between round-off and a new direction; " *
+            "the basis choice would not be reliable. This points to a symmetry " *
+            "that holds only approximately for the input structure; check the " *
+            "symmetry tolerance and the atomic positions.",
+        )
         if nu > tol
             k += 1
             @views W[:, k] .= u ./ nu
         end
-        k == d && break
     end
     k == d || error(
         "Canonical eigenspace extraction failed: kept $k of $d basis vectors " *
         "(tol = $tol).",
     )
+    orth_error = maximum(abs, W' * W - I)
+    span_error = maximum(abs, Vm * (Vt * W) - W)
+    max(orth_error, span_error) ≤ CANONICAL_CHECK_TOL || error(
+        "Canonical eigenspace extraction changed the subspace: " *
+        "max|WᵀW - I| = $orth_error, max|VVᵀW - W| = $span_error " *
+        "(bound $CANONICAL_CHECK_TOL).",
+    )
     return W
 end
 
-function _compute_salc_groups(
-    coupled_basislist::SortedCounter{CoupledBases.CoupledBasis},
-    symmetry::Symmetry,
-)::Vector{Vector{CoupledBases.CoupledBasis_with_coefficient}}
-    projection_mat = _projection_matrix_coupled_basis(coupled_basislist, symmetry)
-    h_projection = Hermitian(projection_mat)
-    eigenvals, eigenvecs = eigen!(h_projection)
+"""
+    _round_salc_vectors!(W::AbstractMatrix{Float64}) -> W
+
+Turn the columns of a canonical basis from `_canonicalize_eigenspace` into the
+stored SALC coefficient vectors, in place: entries below `1e-8` are zeroed, the
+rest rounded to 10 decimal digits, negative zeros cleared, each column
+renormalized, and its sign fixed by `_canonicalize_sign!`. This is the only
+rounding in the SALC construction; an entry within round-off of a rounding
+boundary can move by one unit of `1e-10`.
+"""
+function _round_salc_vectors!(W::AbstractMatrix{Float64})::AbstractMatrix{Float64}
+    for col in axes(W, 2)
+        w = view(W, :, col)
+        w .= round.(w .* (abs.(w) .≥ 1e-8), digits = 10)
+        # IEEE 754: -0.0 + +0.0 == +0.0, so this normalizes any negative
+        # zeros that survived rounding into canonical positive zeros.
+        w .+= 0.0
+        w ./= norm(w)
+        _canonicalize_sign!(w)
+    end
+    return W
+end
+
+"""
+    _canonical_salc_vectors(V::AbstractMatrix{<:Real}) -> Matrix{Float64}
+
+Stored SALC coefficient vectors (one per column) for the space spanned by the
+orthonormal columns of `V`: `_round_salc_vectors!(_canonicalize_eigenspace(V))`.
+"""
+function _canonical_salc_vectors(V::AbstractMatrix{<:Real})::Matrix{Float64}
+    return _round_salc_vectors!(_canonicalize_eigenspace(V))
+end
+
+"""
+    _salc_canonical_basis!(projection_mat::Matrix{Float64}) -> Matrix{Float64}
+
+Unrounded canonical orthonormal basis (one column per SALC) of the eigenvalue-1
+eigenspace of one key group's projection matrix. Diagonalizes `projection_mat`
+in place (its contents are destroyed), checks that every eigenvalue is 0 or 1,
+and passes the unrounded eigenvalue-1 eigenvectors to `_canonicalize_eigenspace`.
+LAPACK does not promise a reproducible basis inside a degenerate eigenspace;
+the canonicalization removes that choice, and it must see the eigenvectors
+unrounded (rounding them first was the source of build-dependent and, for large
+keys, wrong SALCs in versions up to 0.2.0). Returns an `n × 0` matrix when the
+key has no invariant.
+"""
+function _salc_canonical_basis!(projection_mat::Matrix{Float64})::Matrix{Float64}
+    eigenvals, eigenvecs = eigen!(Hermitian(projection_mat))
     eigenvals = real.(round.(eigenvals, digits = 6))
-    eigenvecs = round.(eigenvecs .* (abs.(eigenvecs) .≥ 1e-8), digits = 10)
     if !_is_proper_eigenvals(eigenvals)
         # Projection eigenvalues must be exactly 0 or 1 (the projector is
         # idempotent). A drift here means the coupled-basis tensor or the
@@ -238,18 +358,21 @@ function _compute_salc_groups(
         # so stop instead of silently continuing.
         error("SALC projection eigenvalues must be 0 or 1, got: $eigenvals")
     end
+    eigval1_indices = findall(x -> isapprox(x, 1.0, atol = 1e-8), eigenvals)
+    return _canonicalize_eigenspace(eigenvecs[:, eigval1_indices])
+end
+
+function _compute_salc_groups(
+    coupled_basislist::SortedCounter{CoupledBases.CoupledBasis},
+    symmetry::Symmetry,
+)::Vector{Vector{CoupledBases.CoupledBasis_with_coefficient}}
+    projection_mat = _projection_matrix_coupled_basis(coupled_basislist, symmetry)
+    canonical_basis = _salc_canonical_basis!(projection_mat)
+    size(canonical_basis, 2) == 0 &&
+        return Vector{Vector{CoupledBases.CoupledBasis_with_coefficient}}()
+    _round_salc_vectors!(canonical_basis)
     Lf = coupled_basislist[1].Lf
     submatrix_dim = 2 * Lf + 1
-
-    # LAPACK eigensolvers do not promise a platform-stable basis within a
-    # degenerate eigenspace, so replace the raw eigenvectors with a
-    # canonical, axis-ordered orthonormal basis of the same subspace. This
-    # makes SALC coefficients reproducible across BLAS/LAPACK
-    # implementations.
-    eigval1_indices = findall(x -> isapprox(x, 1.0, atol = 1e-8), eigenvals)
-    isempty(eigval1_indices) &&
-        return Vector{Vector{CoupledBases.CoupledBasis_with_coefficient}}()
-    canonical_basis = _canonicalize_eigenspace(eigenvecs[:, eigval1_indices])
 
     # Precompute the symmetry-orbit cluster list once per coupled basis.
     # The same `cb.atoms` reappears across every Mf channel of the projection
@@ -268,12 +391,6 @@ function _compute_salc_groups(
     key_salc_groups = Vector{Vector{CoupledBases.CoupledBasis_with_coefficient}}()
     for col in axes(canonical_basis, 2)
         eigenvec = canonical_basis[:, col]
-        eigenvec = round.(eigenvec .* (abs.(eigenvec) .≥ 1e-8), digits = 10)
-        # IEEE 754: -0.0 + +0.0 == +0.0, so this normalizes any negative
-        # zeros that survived rounding into canonical positive zeros.
-        eigenvec .+= 0.0
-        eigenvec = eigenvec / norm(eigenvec)
-        _canonicalize_sign!(eigenvec)
         salc_group = Vector{CoupledBases.CoupledBasis_with_coefficient}()
         for (idx_basis, cb) in enumerate(coupled_basislist)
             coeff_start = (idx_basis - 1) * submatrix_dim + 1
@@ -478,9 +595,14 @@ generation order. `SALCBasis` emits the SALCs label by label, and within a label
 the order of the canonical eigenbasis of its projection matrix. The key-group
 order, the number of SALCs per key and the space each key spans therefore depend
 only on the input, not on the iteration order of any hash-based container or on
-the Julia version. The basis chosen inside one key is computed from LAPACK
-eigenvectors and can differ between BLAS/LAPACK builds for large degenerate
-eigenspaces.
+the Julia version. The basis chosen inside one key is the axis-ordered canonical
+basis of that space (`_canonicalize_eigenspace`), built from the unrounded
+eigenvectors with rank decisions far from round-off, so the choice of basis does
+not depend on which eigenvectors the BLAS/LAPACK build returns. Different BLAS
+builds can still differ at round-off (in `norm` and matrix-vector products),
+which can move a stored coefficient by about one unit of its last rounded digit
+(`1e-10`), so files from different builds agree to that precision rather than
+byte for byte.
 
 # Arguments
 - `structure::Structure`: Structure information containing atomic positions and species

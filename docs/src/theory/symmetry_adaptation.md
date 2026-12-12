@@ -169,10 +169,24 @@ pipeline. The result is wrapped in `SCEBasis`, which can be persisted with
     one key follow the order of the canonical eigenbasis of its projection
     matrix. The key-group order, the number of SALCs per key and the space
     each key spans do not depend on the Julia version. The basis inside one
-    key is computed from LAPACK eigenvectors and can differ between
-    BLAS/LAPACK builds for large degenerate eigenspaces (seen for three-body
-    terms), so carry coefficients between machines or Julia versions through
-    a saved file rather than a raw `jphi` vector. `Magesty.load` keeps the
+    key is the axis-ordered canonical basis of that space, computed from the
+    unrounded eigenvectors with rank decisions far from round-off (a residual
+    close to the decision threshold is an error), so the choice of basis does
+    not depend on which eigenvectors the BLAS/LAPACK build returns; fresh
+    builds were checked to be byte-identical between Julia 1.12.7 and 1.13.5
+    on macOS arm64, and other builds can differ only at round-off, by one
+    unit of the last stored digit (``10^{-10}``).
+
+    Versions 0.1.0 through 0.2.0 rounded the eigenvectors before that step and could
+    accept a round-off direction as a SALC. On large three-body / high-``l``
+    key groups this gave SALCs outside the invariant subspace and
+    non-orthonormal SALCs, wrong at O(0.1–1) (for example 14 such SALCs in
+    a FeGe three-body basis with ``l`` up to 4 built on Julia 1.13; whether
+    an input is hit depends on the eigenvectors LAPACK returns, not on the
+    Julia version as such). Bases saved by those versions load and evaluate exactly
+    as before, but a three-body basis built with them should be rebuilt and
+    the model refitted. Carry coefficient vectors between versions through a
+    saved file rather than as a raw `jphi` vector: `Magesty.load` keeps the
     order and the SALCs stored in the file, so a saved basis or model always
     reloads with the meaning of its `jphi` intact.
 

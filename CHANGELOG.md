@@ -36,22 +36,79 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `<SALC>` order in the XML) in a different order on Julia 1.12 and 1.13. The
   orbits are now visited in ascending orbit index, and the
   `<AngularMomentumCouplings>` block of a saved basis is written in sorted
-  order instead of `Set` order. Only the order changes: the key groups
-  themselves, their SALCs and the spanned model are the same, and the design
-  matrix is a column permutation of the previous one. **A basis built by this
-  version can be ordered differently from the same basis built by an earlier
-  version, on any Julia version** (systems with at most one cluster orbit per
-  body keep their key-group order; their saved XML can still differ in the
-  order of the `<AngularMomentumCouplings>` block). Not covered by this fix:
-  the basis chosen inside one key group comes from LAPACK eigenvectors and
-  can still differ between BLAS/LAPACK builds (Julia 1.12 vs 1.13) for large
-  degenerate eigenspaces, as seen in a three-body FeGe build; the two-body
-  test fixtures agree to 2e-10 or exactly. Pairing a saved model with a dataset built from a
-  fresh basis is caught by the basis fingerprint check, but a raw `jphi`
-  vector fitted on an old basis must not be passed to `SCEModel` together
-  with a freshly built one. Saved files are unaffected: `Magesty.load` keeps
-  the order stored in the file, so models and bases saved by earlier
-  versions load and evaluate to the same energies.
+  order instead of `Set` order. This change by itself only reorders: the key
+  groups, their SALCs and the spanned model are the same as before, and the
+  design matrix is a column permutation of the previous one. **A basis built
+  by this version can be ordered differently from the same basis built by an
+  earlier version, on any Julia version** (systems with at most one cluster
+  orbit per body keep their key-group order; their saved XML can still differ
+  in the order of the `<AngularMomentumCouplings>` block). The SALCs inside a
+  key group are changed separately by the next entry. A reordering is caught
+  by the basis fingerprint check when a saved model is paired with a dataset
+  built from a fresh basis, because the fingerprint follows the SALC order;
+  a change of SALC coefficients alone is not (see the next entry). Either
+  way, a raw `jphi` vector fitted on an old basis must not be passed to
+  `SCEModel` together with a freshly built one. Saved files are unaffected:
+  `Magesty.load` keeps the order stored in the file, so models and bases
+  saved by earlier versions load and evaluate to the same energies.
+- **SALCs of large degenerate key groups are now correct and independent of
+  the BLAS/LAPACK build; versions 0.1.0 through 0.2.0 could build wrong
+  ones.** Each
+  key group's SALCs are an axis-ordered canonical basis of the eigenvalue-1
+  eigenspace of its projection matrix. The eigenvectors were rounded to 10
+  digits (entries below `1e-8` zeroed) *before* that canonicalization, which
+  raised the round-off in its rank decisions to `1e-8` and above (up to
+  `2e-6` measured), at and beyond its absolute threshold `1e-8`. A noise residual that crossed the threshold was
+  normalized and accepted as a SALC. Such a vector need not lie in the
+  invariant subspace and need not be orthogonal to the other SALCs, so the
+  affected key group's SALCs could be wrong at O(0.1-1). Which inputs hit it
+  depends on the eigenvectors LAPACK returns, not on the Julia version as
+  such: the O(0.1-1) case below was measured on Julia 1.13.5, and Julia
+  1.12.7 accepted noise directions on the same inputs with errors up to
+  `6e-7`.
+  Measured with the previous version (`fege_2x2x2` cell,
+  first-shell two- and three-body cutoffs):
+  - `body1` lmax Fe = 4 / Ge = 2, `lsum = 6` (8784 SALCs), Julia 1.13.5: 8
+    three-body key groups (dimension up to 1944, up to 162 SALCs) are wrong;
+    14 SALCs have more than `1e-3` of their norm outside the invariant
+    subspace (up to 0.84), overlaps between SALCs of one key group reach
+    0.97, and the SALC projector deviates from the exact one by up to 0.21
+    (entrywise). On Julia 1.12.7 the same input is off by `6e-7` (projector)
+    and `4e-6` (orthonormality).
+  - `lmax = 2`, `lsum = 4` (the `fege_2x2x2_3body_light` benchmark fixture,
+    1232 SALCs): 50 SALCs differ by up to 0.58 between Julia 1.12.7 and
+    1.13.5 (OpenBLAS 0.3.29 vs 0.3.30) although the projection matrices are
+    bit-identical; the 1.12 build is off the exact eigenspace by `3e-8`.
+
+  The canonicalization now works on the unrounded eigenvectors, accepts an
+  axis when its residual exceeds `1e-6` (measured: genuine residuals >= 0.06,
+  noise <= 7e-16, over the test and benchmark systems and three-body / high-l
+  variants of them), raises an error for a residual in the guard band
+  `(1e-9, 1e-3)` instead of deciding it, re-orthogonalizes, checks that it
+  found exactly the eigenvalue-1 multiplicity, that the result is orthonormal
+  and that it lies in the eigenspace, and rounds only at the end. On both
+  inputs above the new SALCs match the exact projection matrices to `5e-11`
+  (projector) and `2.4e-10` (orthonormality) on both Julia versions.
+  **SALC coefficients built fresh by this version differ from those of
+  earlier versions** for the affected key groups: by up to `4e-9` for the
+  light FeGe fixture against the previous version on Julia 1.13, by O(1)
+  where the previous build had accepted a noise direction. The key-group
+  order and the number of SALCs per key are unchanged; the spanned space is
+  unchanged only where the previous build was correct. Two-body test
+  fixtures move by `1.1e-10` (`fege_2x2x2`) or not at all. Fresh builds of
+  the systems checked (two-body fixtures and three-body FeGe, FePt and bcc Fe
+  variants, up to 35332 SALCs) are byte-identical between Julia 1.12.7 and
+  1.13.5 on macOS arm64; other platforms were not checked, and round-off
+  that differs between BLAS builds can still move a stored coefficient by
+  about one unit of its last digit (`1e-10`): many coefficients sit within
+  `1e-13` of a rounding boundary, so byte identity across builds is not
+  guaranteed. Saved XML files load and evaluate
+  exactly as before, but a three-body (or other high-l) basis built with
+  versions 0.1.0 through 0.2.0 may contain wrong SALCs: rebuild it with this
+  version and refit. The basis fingerprint covers only the structural
+  identifiers of each SALC, not its coefficients, so it does not always
+  catch a raw `jphi` fitted on an old basis being paired with a fresh one;
+  carry coefficients through saved files.
 - **The test suite installs on Julia 1.13.** The test-only JET bound is
   widened to `0.11, 0.12, 0.13` (JET 0.11 does not install on Julia 1.13), and
   CI runs Julia 1.13 explicitly.
