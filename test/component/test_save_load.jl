@@ -249,11 +249,12 @@ _mask_version(xml::AbstractString) =
     # coefficients. The load -> re-save loop is fully deterministic
     # (byte equality). The fresh-build loop additionally exercises the
     # eigensolver-based SALC construction, where the canonical gauge fix
-    # in `_compute_salc_groups` collapses the degenerate-eigenspace
-    # ambiguity to numerical noise — but BLAS / LAPACK round-off
-    # (different SIMD lane widths on x86 vs arm64) still accumulates
-    # below ~1e-8, so the fresh-build check uses `≈` at that tolerance
-    # instead of byte equality.
+    # (`_canonicalize_eigenspace`, applied to unrounded eigenvectors)
+    # removes the degenerate-eigenspace ambiguity. Round-off that differs
+    # between BLAS / LAPACK builds can still move a stored coefficient by
+    # one unit of its last rounded digit (1e-10; not observed between Julia
+    # 1.12.7 and 1.13.5 on arm64, other platforms unchecked), so the
+    # fresh-build check uses `≈` at 1e-8 instead of byte equality.
     #
     # The baselines are change detectors, not evidence of correctness.
     # `fept_basis.xml` / `fege_basis.xml` are `Magesty.save(SCEBasis(toml))`
@@ -262,7 +263,10 @@ _mask_version(xml::AbstractString) =
     # 1.13.5; relative to the previous baseline `fept_basis.xml` is an exact
     # reorder and `fege_basis.xml` a reorder plus coefficient drift up to
     # 2e-10 from the newer LAPACK); recapture the same way after a
-    # deliberate change to the basis. `fept_model.xml`
+    # deliberate change to the basis. When the in-key canonicalization was
+    # moved onto unrounded eigenvectors (2026-12-11), a fresh `fege_basis`
+    # moved from this baseline by at most 1.14e-10 (last rounded digit) and
+    # `fept_basis` not at all, so neither was recaptured. `fept_model.xml`
     # was written by an older version (a `Ridge(lambda = 1e-4)`,
     # `torque_weight = 0.5` fit on the fept EMBSET) in the key-group order of
     # that time and is deliberately not recaptured: `load` keeps the order

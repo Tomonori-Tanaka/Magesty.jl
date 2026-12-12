@@ -1345,3 +1345,31 @@ Cost: one extra `full_matrix_dim^2` scratch buffer per call. Full suite
 (23,752 tests), JET, and Aqua green; a committed projection-value baseline
 probe (fege groups of dims 4/12/20/36/60, isapprox atol=1e-8) was added to
 `test/component/test_SALC_projection.jl`.
+
+## 2026-12-11 — SALC in-key canonicalization on unrounded eigenvectors
+
+`_canonicalize_eigenspace` now takes the unrounded eigenvectors (copied to a
+contiguous `Matrix`), forms `P = V Vᵀ` with one gemm, orthogonalizes each
+`P eⱼ` twice (first pass uses `Wkᵀ P eⱼ = Wkᵀ eⱼ`, i.e. a row of `W`; second
+pass two gemv), errors on residuals in the gray zone `(1e-9, 1e-3)`, and
+checks `VᵀV ≈ I`, `WᵀW ≈ I`, `V(VᵀW) ≈ W` (no n×n temporaries). Rounding moved
+to `_round_salc_vectors!`. Results change for key groups the old pipeline got
+wrong (by design); two-body fixtures move ≤ 1.2e-10.
+
+Largest key of the high-l FeGe variant (`fege_2x2x2` cell, first-shell
+cutoffs, body1 lmax Fe = 4 / Ge = 2, lsum 6; n = 1944, d = 162), canonical
+vectors only, min of 3: before 82 ms / 81 MiB, after 109 ms / 42 MiB (an
+intermediate version with a non-strided view and two n×n temporaries took
+153-240 ms). The same key's projection build is 0.37 s and `eigen!` 0.58 s.
+
+`SCEBasis(toml)` wall time, Julia 1.13.5, 1 thread, min of 2 after warm-up:
+
+| Fixture | Before (4b9c16d) | After |
+|---|---|---|
+| fege_2x2x2 (2-body) | 0.23 s | 0.24 s |
+| fege_2x2x2_3body_light | 1.86 s | 1.84 s |
+| fege_2x2x2_3body_fefe_open | 10.65 s | 10.65 s |
+| high-l FeGe variant (8784 SALCs) | 32.6 s | 33.0 s |
+
+Whole builds within ~1-2 %; the canonicalization itself is ~1.3x slower on
+the largest key but is a small part of the build.

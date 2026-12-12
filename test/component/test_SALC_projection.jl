@@ -90,7 +90,7 @@ end
             @test isapprox(P, P'; atol = 1e-12)
 
             # (2) Idempotent: P^2 = P. The fundamental invariant of a
-            # projector — `_compute_salc_groups` relies on it when it
+            # projector — `_salc_canonical_basis!` relies on it when it
             # rounds the eigenvalues at `digits = 6` and asserts they
             # are 0 or 1.
             @test isapprox(P * P, P; atol = 1e-10)
@@ -106,7 +106,7 @@ end
 
             # (4) Eigenvalues lie at 0 or 1 (the only spectrum a
             # projector can have). `1e-6` is loose enough to absorb the
-            # `digits = 6` rounding `_compute_salc_groups` applies
+            # `digits = 6` rounding `_salc_canonical_basis!` applies
             # downstream.
             eigvals_P = real.(eigen(Symmetric(P)).values)
             for ev in eigvals_P
